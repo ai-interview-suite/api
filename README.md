@@ -8,7 +8,10 @@ Users register and log in with email and password, or sign in with Google;
 interviews are stored in
 PostgreSQL and scoped to the user who created them.
 
-Question generation and answer evaluation run through [OpenRouter](https://openrouter.ai).
+Question generation and answer evaluation run through [OpenRouter](https://openrouter.ai),
+called via [LangChain](https://python.langchain.com). Question generation is a
+[LangGraph](https://langchain-ai.github.io/langgraph/) workflow of several
+LLM steps (see [Question planner](#question-planner)).
 
 ## Live
 
@@ -20,13 +23,36 @@ Question generation and answer evaluation run through [OpenRouter](https://openr
 
 ## How it works
 
-1. **Start** — the resume PDF is parsed to text and sent with the job description
-   to the model, which returns exactly five questions, each tagged with a category
-   (technical, behavioral, experience, problem solving, system design), a difficulty
-   and its expected topics.
+1. **Start** — the resume PDF is parsed to text and passed with the job
+   description to the question planner graph, which returns exactly five
+   questions, each tagged with a category (technical, behavioral, experience,
+   problem solving, system design), a difficulty and its expected topics.
 2. **Answer** — answers are submitted one at a time against the interview id.
 3. **Submit** — once every question is answered, each answer is scored on four
    axes and the results are aggregated into an overall score and recommendation.
+
+### Question planner
+
+`app/agents/planner_graph.py` is a LangGraph `StateGraph` with four nodes, each
+one structured-output LLM call:
+
+```
+        ┌─> analyze_resume ─┐
+  START ┤                   ├─> plan_interview ─> write_questions ─> END
+        └─> analyze_job ────┘
+```
+
+| Node | Output |
+| --- | --- |
+| `analyze_resume` | Candidate summary and skills |
+| `analyze_job` | Must-have and nice-to-have skills |
+| `plan_interview` | Matched and missing skills, and five topics with a reason and difficulty each |
+| `write_questions` | The five questions, one per planned topic |
+
+The two analysis nodes run in parallel, so starting an interview takes three
+rounds of LLM calls (four calls in total). `generate_interview_questions` in
+`app/services/ai_service.py` runs the graph and maps errors as before: output
+that does not match the schema is a `502`, a failed request is a `503`.
 
 ### Scoring
 
@@ -308,8 +334,11 @@ app/
     auth.py                  Register, login, Google sign-in and current-user endpoints
     interview.py             Interview endpoints
   schemas/                   Request/response models and enums
+  agents/
+    llm.py                   LangChain chat model (ChatOpenAI pointed at OpenRouter)
+    planner_graph.py         LangGraph workflow that plans and writes the questions
   services/
-    ai_service.py            OpenRouter calls for questions and evaluation
+    ai_service.py            Runs the planner graph; LLM call for evaluation
     auth.py                  JWT creation and verification
     google_oauth.py          Authlib OAuth client for Google
     redis_client.py          Async Redis client (one-time Google login codes)
