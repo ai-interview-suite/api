@@ -11,21 +11,26 @@ from app.models.interview_attempt_evaluation import (
     InterviewAttemptEvaluationModel,
 )
 from app.models.user import UserModel
+from app.repositories.interview_attempt_repository import create_attempt
 from app.repositories.interview_repository import create_interview
 from app.schemas.interview import InterviewRecommendation
 from tests.test_interview_api import make_five_questions
 
 
 async def make_attempt(session, user_id) -> InterviewAttemptModel:
-    interview = await create_interview(
+    interview = create_interview(
         db=session,
         user_id=user_id,
         resume_text="Resume.",
         job_description="Job.",
-        questions=make_five_questions().questions,
     )
 
-    return interview.attempts[0]
+    return await create_attempt(
+        db=session,
+        interview=interview,
+        previous=None,
+        questions=make_five_questions().questions,
+    )
 
 
 async def assert_rejected(session, *rows) -> None:

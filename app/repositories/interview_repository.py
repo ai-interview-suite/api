@@ -15,41 +15,25 @@ from app.models.interview_attempt_evaluation import (
     InterviewAttemptEvaluationModel,
 )
 from app.models.question import QuestionModel
-from app.schemas.interview import InterviewQuestion
 
 
-async def create_interview(
+def create_interview(
     db: AsyncSession,
     user_id: UUID,
     resume_text: str,
     job_description: str,
-    questions: list[InterviewQuestion],
 ) -> InterviewModel:
-
-    attempt = InterviewAttemptModel(
-        attempt_number=1,
-        status=InterviewStatus.IN_PROGRESS,
-        questions=[
-            QuestionModel(
-                position=question.id,
-                question=question.question,
-                category=question.category,
-                difficulty=question.difficulty,
-                expected_topics=question.expected_topics,
-            )
-            for question in questions
-        ],
-    )
+    """Add a new interview to the session without committing. It is
+    saved together with its first attempt (see create_attempt), so an
+    interview is never saved without one."""
 
     interview = InterviewModel(
         user_id=user_id,
         resume_text=resume_text,
         job_description=job_description,
-        attempts=[attempt],
     )
 
     db.add(interview)
-    await db.commit()
 
     return interview
 

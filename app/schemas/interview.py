@@ -65,6 +65,17 @@ class InterviewAnswerRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=5000)
 
 
+class QuestionSource(str, Enum):
+    # Ask the previous attempt's questions again.
+    SAME = "same"
+    # Generate fresh questions from the saved resume and job description.
+    NEW = "new"
+
+
+class InterviewRetakeRequest(BaseModel):
+    question_source: QuestionSource
+
+
 # Evaluation Models
 class AnswerEvaluation(BaseModel):
     question_id: int = Field(ge=1)

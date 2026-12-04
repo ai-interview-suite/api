@@ -23,10 +23,10 @@ from app.schemas.interview import (
     InterviewResultResponse,
     InterviewSummary,
 )
-from app.services.ai_service import generate_interview_questions
 from app.services.exceptions import AIResponseValidationError, AIServiceUnavailableError
 from app.services.resume_parser import extract_text_from_pdf
 from app.services.interview_completion import complete_interview
+from app.services.interview_attempt_service import create_new_attempt
 from app.services.result_service import build_result_report
 
 
@@ -91,33 +91,23 @@ async def start_interview(
             detail="Failed to extract text from the uploaded PDF.",
         )
 
-    try:
-        questions = await generate_interview_questions(
-            resume_text=resume_text,
-            job_description=job_description,
-        )
-    except AIServiceUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI service is temporarily unavailable.",
-        )
-    except AIResponseValidationError:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="AI returned an invalid response.",
-        )
-
-    interview = await create_interview(
+    interview = create_interview(
         db=db,
-        user_id = current_user.user_id,
-        resume_text = resume_text,
-        job_description = job_description,
-        questions = questions.questions
+        user_id=current_user.user_id,
+        resume_text=resume_text,
+        job_description=job_description,
+    )
+
+    # Saves the interview together with attempt 1. If question
+    # generation fails, nothing is committed.
+    questions = await create_new_attempt(
+        db=db,
+        interview=interview,
     )
 
     return InterviewStartResponse(
         interview_id=interview.interview_id,
-        questions=questions.questions,
+        questions=questions,
     )
 
 @router.post("/{interview_id}/answers")
