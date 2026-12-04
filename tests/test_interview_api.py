@@ -12,6 +12,7 @@ from app.models.interview_attempt import (
 )
 from app.models.question import QuestionModel
 from app.models.user import UserModel
+from app.repositories.interview_attempt_repository import create_attempt
 from app.repositories.interview_repository import create_interview
 from app.routers import interview as interview_router
 from app.schemas.interview import (
@@ -22,7 +23,7 @@ from app.schemas.interview import (
     InterviewQuestionsResponse,
     QuestionCategory,
 )
-from app.services import interview_completion
+from app.services import interview_attempt_service, interview_completion
 from app.services.exceptions import AIServiceUnavailableError
 
 
@@ -126,7 +127,7 @@ async def test_start_interview_saves_to_database(
     )
 
     monkeypatch.setattr(
-        interview_router,
+        interview_attempt_service,
         "generate_interview_questions",
         fake_generate_questions,
     )
@@ -211,7 +212,7 @@ async def test_ai_failure_does_not_create_interview(
     )
 
     monkeypatch.setattr(
-        interview_router,
+        interview_attempt_service,
         "generate_interview_questions",
         fake_generate_questions,
     )
@@ -249,13 +250,20 @@ async def create_test_interview(
     user_id: UUID,
     question_count: int = 5,
 ) -> InterviewModel:
-    return await create_interview(
+    interview = create_interview(
         db=session,
         user_id=user_id,
         resume_text="Python developer.",
         job_description="Python backend developer.",
+    )
+    await create_attempt(
+        db=session,
+        interview=interview,
+        previous=None,
         questions=make_five_questions().questions[:question_count],
     )
+
+    return interview
 
 
 async def get_saved_answers(session, interview_id: UUID) -> dict[int, str]:

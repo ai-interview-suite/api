@@ -5,10 +5,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.repositories.interview_attempt_repository import get_attempt
 from app.repositories.interview_repository import (
     create_interview,
     delete_interview,
-    get_latest_attempt,
     get_user_interview_summaries,
     save_answer,
 )
@@ -23,11 +23,13 @@ from app.schemas.interview import (
     InterviewResultResponse,
     InterviewSummary,
 )
-from app.services.ai_service import generate_interview_questions
 from app.services.exceptions import AIResponseValidationError, AIServiceUnavailableError
 from app.services.resume_parser import extract_text_from_pdf
 from app.services.interview_completion import complete_interview
-from app.services.result_service import build_result_report
+from app.services.interview_attempt_service import (
+    create_new_attempt,
+    get_attempt_result,
+)
 
 
 router = APIRouter(
@@ -52,6 +54,7 @@ async def list_interviews(
         InterviewSummary(
             interview_id=summary.interview_id,
             job_description=summary.job_description,
+            attempt_number=summary.attempt_number,
             status=summary.status.value,
             total_questions=summary.total_questions,
             answered_questions=summary.answered_questions,
@@ -61,6 +64,7 @@ async def list_interviews(
                 if summary.recommendation is not None
                 else None
             ),
+            best_score=summary.best_score,
             created_at=summary.created_at,
         )
         for summary in summaries
@@ -91,33 +95,23 @@ async def start_interview(
             detail="Failed to extract text from the uploaded PDF.",
         )
 
-    try:
-        questions = await generate_interview_questions(
-            resume_text=resume_text,
-            job_description=job_description,
-        )
-    except AIServiceUnavailableError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI service is temporarily unavailable.",
-        )
-    except AIResponseValidationError:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="AI returned an invalid response.",
-        )
-
-    interview = await create_interview(
+    interview = create_interview(
         db=db,
-        user_id = current_user.user_id,
-        resume_text = resume_text,
-        job_description = job_description,
-        questions = questions.questions
+        user_id=current_user.user_id,
+        resume_text=resume_text,
+        job_description=job_description,
+    )
+
+    # Saves the interview together with attempt 1. If question
+    # generation fails, nothing is committed.
+    questions = await create_new_attempt(
+        db=db,
+        interview=interview,
     )
 
     return InterviewStartResponse(
         interview_id=interview.interview_id,
-        questions=questions.questions,
+        questions=questions,
     )
 
 @router.post("/{interview_id}/answers")
@@ -127,7 +121,7 @@ async def submit_answer(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    attempt = await get_latest_attempt(
+    attempt = await get_attempt(
         db=db,
         interview_id=interview_id,
         user_id=current_user.user_id,
@@ -167,7 +161,7 @@ async def get_interview(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    attempt = await get_latest_attempt(
+    attempt = await get_attempt(
         db=db,
         interview_id=interview_id,
         user_id=current_user.user_id,
@@ -274,28 +268,10 @@ async def get_interview_result(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    attempt = await get_latest_attempt(
+    attempt = await get_attempt(
         db=db,
         interview_id=interview_id,
         user_id=current_user.user_id,
     )
 
-    if attempt is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview not found.",
-        )
-
-    if attempt.status != InterviewStatus.COMPLETED:
-        raise HTTPException(
-            status_code=409,
-            detail="Interview has not been completed.",
-        )
-
-    if attempt.evaluation is None:
-        raise HTTPException(
-            status_code=500,
-            detail="Interview result is unavailable.",
-        )
-
-    return build_result_report(attempt)
+    return get_attempt_result(attempt)

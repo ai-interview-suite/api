@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import Row, delete, func, select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import contains_eager, selectinload
+from sqlalchemy.orm import aliased
 
 from app.models.answer import AnswerModel
 from app.models.interview import InterviewModel
@@ -15,41 +15,25 @@ from app.models.interview_attempt_evaluation import (
     InterviewAttemptEvaluationModel,
 )
 from app.models.question import QuestionModel
-from app.schemas.interview import InterviewQuestion
 
 
-async def create_interview(
+def create_interview(
     db: AsyncSession,
     user_id: UUID,
     resume_text: str,
     job_description: str,
-    questions: list[InterviewQuestion],
 ) -> InterviewModel:
-
-    attempt = InterviewAttemptModel(
-        attempt_number=1,
-        status=InterviewStatus.IN_PROGRESS,
-        questions=[
-            QuestionModel(
-                position=question.id,
-                question=question.question,
-                category=question.category,
-                difficulty=question.difficulty,
-                expected_topics=question.expected_topics,
-            )
-            for question in questions
-        ],
-    )
+    """Add a new interview to the session without committing. It is
+    saved together with its first attempt (see create_attempt), so an
+    interview is never saved without one."""
 
     interview = InterviewModel(
         user_id=user_id,
         resume_text=resume_text,
         job_description=job_description,
-        attempts=[attempt],
     )
 
     db.add(interview)
-    await db.commit()
 
     return interview
 
@@ -74,41 +58,13 @@ async def delete_interview(
     return result.rowcount > 0
 
 
-async def get_latest_attempt(
-    db: AsyncSession,
-    interview_id: UUID,
-    user_id: UUID,
-) -> InterviewAttemptModel | None:
-    """Latest attempt of the user's interview, with everything needed
-    to show, answer or evaluate it."""
-
-    result = await db.execute(
-        select(InterviewAttemptModel)
-        .join(InterviewAttemptModel.interview)
-        .where(
-            InterviewModel.interview_id == interview_id,
-            InterviewModel.user_id == user_id,
-        )
-        .order_by(InterviewAttemptModel.attempt_number.desc())
-        .limit(1)
-        .options(
-            contains_eager(InterviewAttemptModel.interview),
-            selectinload(InterviewAttemptModel.questions)
-            .selectinload(QuestionModel.answer)
-            .selectinload(AnswerModel.evaluation),
-            selectinload(InterviewAttemptModel.evaluation),
-        )
-    )
-
-    return result.scalar_one_or_none()
-
-
 async def get_user_interview_summaries(
     db: AsyncSession,
     user_id: UUID,
 ) -> list[Row]:
     """One row per interview, newest first, describing its latest
-    attempt. Counts are done in SQL, so no answers or resumes load."""
+    attempt, plus the best score of all its attempts. Counts are done
+    in SQL, so no answers or resumes load."""
 
     latest_attempt = (
         select(InterviewAttemptModel)
@@ -140,16 +96,35 @@ async def get_user_interview_summaries(
         .scalar_subquery()
     )
 
+    # Aliased, so they don't clash with the outer join on the latest
+    # attempt's evaluation.
+    any_attempt = aliased(InterviewAttemptModel)
+    any_evaluation = aliased(InterviewAttemptEvaluationModel)
+
+    best_score = (
+        select(func.max(any_evaluation.overall_score))
+        .join(
+            any_attempt,
+            any_attempt.interview_attempt_id
+            == any_evaluation.interview_attempt_id,
+        )
+        .where(any_attempt.interview_id == InterviewModel.interview_id)
+        .correlate(InterviewModel)
+        .scalar_subquery()
+    )
+
     result = await db.execute(
         select(
             InterviewModel.interview_id,
             InterviewModel.job_description,
             InterviewModel.created_at,
+            latest_attempt.c.attempt_number,
             latest_attempt.c.status,
             total_questions.label("total_questions"),
             answered_questions.label("answered_questions"),
             InterviewAttemptEvaluationModel.overall_score,
             InterviewAttemptEvaluationModel.recommendation,
+            best_score.label("best_score"),
         )
         .join(
             latest_attempt,
