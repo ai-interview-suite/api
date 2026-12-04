@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import Row, func, select
+from sqlalchemy import Row, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, selectinload
 
@@ -154,3 +154,54 @@ async def get_attempt_summaries(
     )
 
     return list(result.all())
+
+
+async def delete_attempt(
+    db: AsyncSession,
+    interview_id: UUID,
+    user_id: UUID,
+    attempt_number: int,
+) -> None:
+    """Delete an attempt of the user's interview. Its questions, answers
+    and evaluations go with it through ON DELETE CASCADE. Raises
+    LookupError if there is no such attempt, and ValueError if it is
+    the interview's only one: an interview always keeps an attempt."""
+
+    # Lock the interview, so two deletes can't remove its last two
+    # attempts at the same time.
+    interview = await db.scalar(
+        select(InterviewModel)
+        .where(
+            InterviewModel.interview_id == interview_id,
+            InterviewModel.user_id == user_id,
+        )
+        .with_for_update()
+    )
+
+    if interview is None:
+        raise LookupError("Interview not found.")
+
+    numbers = (
+        await db.scalars(
+            select(InterviewAttemptModel.attempt_number).where(
+                InterviewAttemptModel.interview_id == interview_id
+            )
+        )
+    ).all()
+
+    if attempt_number not in numbers:
+        raise LookupError("Attempt not found.")
+
+    if len(numbers) == 1:
+        raise ValueError(
+            "An interview needs at least one attempt. "
+            "Delete the interview instead."
+        )
+
+    await db.execute(
+        delete(InterviewAttemptModel).where(
+            InterviewAttemptModel.interview_id == interview_id,
+            InterviewAttemptModel.attempt_number == attempt_number,
+        )
+    )
+    await db.commit()

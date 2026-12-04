@@ -448,3 +448,127 @@ async def test_list_shows_attempt_number_and_best_score(
     assert after["status"] == "in_progress"
     assert after["overall_score"] is None
     assert after["best_score"] == 75
+
+
+async def count_rows(session, model) -> int:
+    return await session.scalar(select(func.count()).select_from(model))
+
+
+@pytest.mark.asyncio
+async def test_delete_an_earlier_attempt(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    await answer_and_submit(client, interview.interview_id, monkeypatch)
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    response = await client.delete(
+        f"/interview/{interview.interview_id}/attempt/1"
+    )
+
+    assert response.status_code == 204
+    assert await get_attempts(test_session, interview.interview_id) == [
+        (2, "in_progress"),
+    ]
+    # Its questions, answers and evaluations went with it.
+    assert await count_rows(test_session, QuestionModel) == 5
+    assert await get_saved_answers(test_session, interview.interview_id) == {}
+
+    summary = (await client.get("/interview/")).json()[0]
+
+    assert summary["best_score"] is None
+
+
+@pytest.mark.asyncio
+async def test_delete_latest_attempt_makes_previous_current(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    await answer_and_submit(client, interview.interview_id, monkeypatch)
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    response = await client.delete(
+        f"/interview/{interview.interview_id}/attempt/2"
+    )
+
+    assert response.status_code == 204
+
+    detail = (await client.get(f"/interview/{interview.interview_id}")).json()
+    result = await client.get(f"/interview/{interview.interview_id}/result")
+
+    assert detail["completed"] is True
+    assert result.json()["attempt_number"] == 1
+
+    # The next retake takes the freed number again.
+    retake = await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    assert retake.status_code == 201
+    assert await get_attempts(test_session, interview.interview_id) == [
+        (1, "completed"),
+        (2, "in_progress"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cannot_delete_the_only_attempt(
+    client,
+    test_session,
+    test_user_id,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+
+    response = await client.delete(
+        f"/interview/{interview.interview_id}/attempt/1"
+    )
+
+    assert response.status_code == 409
+    assert await get_attempts(test_session, interview.interview_id) == [
+        (1, "in_progress"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_delete_missing_or_foreign_attempt_is_not_found(
+    client,
+    test_session,
+    test_user_id,
+):
+    other_user = UserModel(
+        email="delete-attempt-other@example.com",
+        password_hash="$2b$12$test-placeholder",
+    )
+    test_session.add(other_user)
+    await test_session.commit()
+
+    own = await create_test_interview(test_session, test_user_id)
+    foreign = await create_test_interview(test_session, other_user.user_id)
+    await client.post(
+        f"/interview/{foreign.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    missing = await client.delete(f"/interview/{own.interview_id}/attempt/5")
+    not_yours = await client.delete(
+        f"/interview/{foreign.interview_id}/attempt/1"
+    )
+
+    assert missing.status_code == 404
+    assert not_yours.status_code == 404
+    assert await get_attempts(test_session, foreign.interview_id) == [
+        (1, "in_progress"),
+    ]

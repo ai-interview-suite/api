@@ -320,6 +320,7 @@ gets `403` on login and on every authenticated request.
 | `POST` | `/interview/{interview_id}/attempt` | Retake: start the next attempt with `{"question_source": "same"}` (the last attempt's questions) or `"new"` (newly generated); returns its questions (`201`) |
 | `GET` | `/interview/{interview_id}/attempt` | The interview's attempts, newest first, with status, counts, score and dates |
 | `GET` | `/interview/{interview_id}/attempt/{attempt_number}/result` | The stored result of one attempt (`404` if there is no such attempt, `409` if not completed) |
+| `DELETE` | `/interview/{interview_id}/attempt/{attempt_number}` | Delete one attempt with its questions, answers and result (`204`; `404` if there is no such attempt; `409` if it is the interview's only attempt, so delete the interview instead). Deleting the latest attempt makes the one before it current |
 | `DELETE` | `/interview/{interview_id}` | Delete the interview with its questions, answers and result (`204`; `404` if it is not yours) |
 
 `GET /interview/` is defined with a trailing slash; requesting `/interview`
@@ -380,7 +381,7 @@ app/
   routers/
     auth.py                  Register, login, refresh, logout, Google sign-in and current-user endpoints
     interview.py             Interview endpoints
-    interview_attempt.py     Retake, list attempts and an attempt's result
+    interview_attempt.py     Retake, list, delete attempts and an attempt's result
   schemas/                   Request/response models and enums
   agents/
     llm.py                   LangChain chat model (ChatOpenAI pointed at OpenRouter)

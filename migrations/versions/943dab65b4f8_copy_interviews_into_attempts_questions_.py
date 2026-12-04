@@ -222,13 +222,17 @@ def upgrade() -> None:
         raise RuntimeError(f'Interview copy is incomplete: {failures}')
 
 
-# Reverse copy for downgrade: attempt #1 back into the old columns, so
-# nothing written by the new code is lost if the old code comes back.
+# Reverse copy for downgrade: each interview's earliest attempt back into
+# the old columns, so nothing written by the new code is lost if the old
+# code comes back. Usually attempt #1, but it may have been deleted.
 RESTORE_STATEMENTS = [
     """
     DELETE FROM interview_answers ia
     USING interview_attempts a
-    WHERE a.interview_id = ia.interview_id AND a.attempt_number = 1
+    WHERE a.interview_id = ia.interview_id AND a.attempt_number = (
+        SELECT min(m.attempt_number) FROM interview_attempts m
+        WHERE m.interview_id = a.interview_id
+    )
     """,
     """
     INSERT INTO interview_answers (
@@ -254,7 +258,10 @@ RESTORE_STATEMENTS = [
     JOIN questions q ON q.interview_attempt_id = a.interview_attempt_id
     JOIN answers ans ON ans.question_id = q.question_id
     LEFT JOIN answer_evaluations ev ON ev.answer_id = ans.answer_id
-    WHERE a.attempt_number = 1
+    WHERE a.attempt_number = (
+        SELECT min(m.attempt_number) FROM interview_attempts m
+        WHERE m.interview_id = a.interview_id
+    )
     """,
     """
     UPDATE interviews i
@@ -307,7 +314,10 @@ RESTORE_STATEMENTS = [
     FROM interview_attempts a
     LEFT JOIN interview_attempt_evaluations e
         ON e.interview_attempt_id = a.interview_attempt_id
-    WHERE a.interview_id = i.id AND a.attempt_number = 1
+    WHERE a.interview_id = i.id AND a.attempt_number = (
+        SELECT min(m.attempt_number) FROM interview_attempts m
+        WHERE m.interview_id = a.interview_id
+    )
     """,
 ]
 

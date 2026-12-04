@@ -7,6 +7,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import UserModel
 from app.repositories.interview_attempt_repository import (
+    delete_attempt,
     get_attempt,
     get_attempt_summaries,
 )
@@ -123,3 +124,32 @@ async def retake_interview(
         interview_id=interview_id,
         questions=questions,
     )
+
+
+@router.delete(
+    "/{attempt_number}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_attempt(
+    interview_id: UUID,
+    attempt_number: int,
+    current_user: UserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await delete_attempt(
+            db=db,
+            interview_id=interview_id,
+            user_id=current_user.user_id,
+            attempt_number=attempt_number,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        )
