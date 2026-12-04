@@ -307,7 +307,7 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/interview/` | List the current user's interviews, newest first |
 | `POST` | `/interview/start` | Upload a resume PDF + job description, get five questions |
 | `POST` | `/interview/{interview_id}/answers` | Submit one answer |
-| `GET` | `/interview/{interview_id}` | Progress: answered vs. total, completion flag |
+| `GET` | `/interview/{interview_id}` | The questions with any saved answers, progress and a completion flag (used to continue an interview) |
 | `POST` | `/interview/{interview_id}/submit` | Evaluate all answers and return the result |
 | `GET` | `/interview/{interview_id}/result` | The stored result of a completed interview (`409` if not completed) |
 
