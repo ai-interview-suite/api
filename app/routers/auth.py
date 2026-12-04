@@ -3,7 +3,6 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from app.dependencies import get_current_user
 from app.models.user import UserModel, UserStatus
 from app.schemas.auth import (
-    TokenResponse,
     UserCreate,
     UserLogin,
     UserResponse,
@@ -115,7 +114,7 @@ async def register(
 
 @router.post(
     "/login",
-    response_model=TokenResponse,
+    response_model=UserResponse,
 )
 async def login(
     request: UserLogin,
@@ -148,13 +147,13 @@ async def login(
             detail="Account is disabled.",
         )
 
+    # The tokens go only into the httpOnly cookies, never into the body.
     tokens = await start_session(db, user.user_id)
     set_session_cookies(response, tokens)
 
-    # The token is also returned in the body for API clients and for the
-    # front until it switches to cookies.
-    return TokenResponse(
-        access_token=tokens.access_token,
+    return UserResponse(
+        id=user.user_id,
+        email=user.email,
     )
 
 @router.get("/google/login")
@@ -243,7 +242,7 @@ async def google_callback(
             f"{settings.frontend_url}/login?error=google_login_failed"
         )
 
-@router.post("/google/exchange", response_model=TokenResponse)
+@router.post("/google/exchange", response_model=UserResponse)
 async def google_exchange(
     request: GoogleCodeExchange,
     response: Response,
@@ -281,7 +280,7 @@ async def google_exchange(
     tokens = await start_session(db, user.user_id)
     set_session_cookies(response, tokens)
 
-    return TokenResponse(access_token=tokens.access_token)
+    return UserResponse(id=user.user_id, email=user.email)
 
 
 @router.post(
