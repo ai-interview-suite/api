@@ -114,14 +114,17 @@ async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
 async def anonymous_client(
     test_db,
 ) -> AsyncGenerator[AsyncClient, None]:
-    """Client using the real authentication flow."""
+    """
+    Client using the real authentication flow. It keeps cookies like a
+    browser; https, because the session cookies are Secure.
+    """
 
     app.dependency_overrides[get_db] = override_get_db
 
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app),
-            base_url="http://test",
+            base_url="https://test",
         ) as test_client:
             yield test_client
     finally:

@@ -69,8 +69,11 @@ async def test_login_success(anonymous_client):
 
     data = response.json()
 
-    assert "access_token" in data
-    assert data["token_type"] == "bearer"
+    # The body is the user; the tokens are only in the httpOnly cookies.
+    assert data["email"] == email
+    assert "access_token" not in data
+    assert "access_token" in anonymous_client.cookies
+    assert "refresh_token" in anonymous_client.cookies
 
 
 async def test_login_wrong_password(anonymous_client):
@@ -110,22 +113,15 @@ async def test_me_requires_authentication(anonymous_client):
     assert response.status_code == 401
 
 
-async def test_me_with_valid_token(anonymous_client):
+async def test_me_after_login(anonymous_client):
 
     email = "me@example.com"
 
     await register(anonymous_client, email)
+    await login(anonymous_client, email)
 
-    login_response = await login(anonymous_client, email)
-
-    token = login_response.json()["access_token"]
-
-    response = await anonymous_client.get(
-        "/auth/me",
-        headers={
-            "Authorization": f"Bearer {token}"
-        },
-    )
+    # The client sends the session cookies set by login.
+    response = await anonymous_client.get("/auth/me")
 
     assert response.status_code == 200
     assert response.json()["email"] == email
@@ -135,9 +131,26 @@ async def test_me_with_invalid_token(anonymous_client):
 
     response = await anonymous_client.get(
         "/auth/me",
-        headers={
-            "Authorization": "Bearer invalid-token"
-        },
+        headers={"Cookie": "access_token=invalid-token"},
+    )
+
+    assert response.status_code == 401
+
+
+async def test_bearer_header_is_not_accepted(anonymous_client):
+
+    email = "bearer@example.com"
+
+    await register(anonymous_client, email)
+    await login(anonymous_client, email)
+
+    token = anonymous_client.cookies["access_token"]
+    anonymous_client.cookies.clear()
+
+    # Only the cookie authenticates; a valid token in a header does not.
+    response = await anonymous_client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
     )
 
     assert response.status_code == 401
@@ -170,17 +183,11 @@ async def test_disabled_user_token_is_rejected(anonymous_client, test_session):
     email = "disabled-later@example.com"
 
     await register(anonymous_client, email)
-
-    token = (await login(anonymous_client, email)).json()["access_token"]
+    await login(anonymous_client, email)
 
     await disable_user(test_session, email)
 
-    response = await anonymous_client.get(
-        "/auth/me",
-        headers={
-            "Authorization": f"Bearer {token}"
-        },
-    )
+    response = await anonymous_client.get("/auth/me")
 
     assert response.status_code == 403
 

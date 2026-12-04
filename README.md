@@ -177,8 +177,10 @@ Login and the Google exchange start a session made of two httpOnly,
 The browser reaches the API through the front, which proxies `/api/*` here, so
 the cookies belong to the front's domain.
 
-- **Authentication:** protected endpoints read the `access_token` cookie, or an
-  `Authorization: Bearer` header if there is no cookie (API clients, `/docs`).
+- **Authentication:** protected endpoints read only the `access_token` cookie.
+  Tokens are never returned in a response body or accepted in an
+  `Authorization` header. In `/docs`, call `POST /auth/login` first; the
+  browser then sends the cookies with every later request.
 - **Refresh:** `POST /auth/refresh` swaps the refresh token for new cookies and
   revokes the old token (rotation). On failure it returns `401` with a `code`:
   - `session_invalid`: no token, unknown, expired, or the user is disabled. Cookies are cleared.
@@ -188,9 +190,6 @@ the cookies belong to the front's domain.
   - `refresh_reused`: an older revoked token was used again, which suggests it
     was stolen. Every session of that user is revoked and cookies are cleared.
 - **Logout:** `POST /auth/logout` revokes the refresh token and clears the cookies.
-
-Login and the Google exchange still return `access_token` in the body, for API
-clients and for front versions that use the `Authorization` header.
 
 ### Hosted PostgreSQL (Neon)
 
@@ -289,9 +288,8 @@ request after a quiet period can take up to a minute.
 ## API
 
 Every endpoint except the health check, register, login, refresh, logout and
-the Google sign-in endpoints needs the `access_token` cookie or an
-`Authorization: Bearer <access_token>` header (see [Sessions](#sessions)).
-Without either, the response is `401`. Users can only see their own
+the Google sign-in endpoints needs the `access_token` session cookie (see
+[Sessions](#sessions)). Without it, the response is `401`. Users can only see their own
 interviews. Emails are case-insensitive. A user whose `status` is `disabled`
 gets `403` on login and on every authenticated request.
 
@@ -299,13 +297,13 @@ gets `403` on login and on every authenticated request.
 | --- | --- | --- |
 | `GET` | `/` | Health check |
 | `POST` | `/auth/register` | Create a user (`email`, `password` of 8+ characters) |
-| `POST` | `/auth/login` | Exchange email and password for a session (cookies + access token) |
+| `POST` | `/auth/login` | Exchange email and password for a session; sets the cookies and returns the user |
 | `POST` | `/auth/refresh` | Rotate the refresh token cookie and issue new session cookies (`204`) |
 | `POST` | `/auth/logout` | Revoke the refresh token and clear the session cookies (`204`) |
 | `GET` | `/auth/me` | The current user |
 | `GET` | `/auth/google/login` | Redirect to Google sign-in |
 | `GET` | `/auth/google/callback` | Google redirect target; redirects to the front with a one-time code |
-| `POST` | `/auth/google/exchange` | Exchange the one-time `code` for a session (cookies + access token) |
+| `POST` | `/auth/google/exchange` | Exchange the one-time `code` for a session; sets the cookies and returns the user |
 | `GET` | `/interview/` | List the current user's interviews, newest first |
 | `POST` | `/interview/start` | Upload a resume PDF + job description, get five questions |
 | `POST` | `/interview/{interview_id}/answers` | Submit one answer |
@@ -314,21 +312,25 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/interview/{interview_id}/result` | The stored result of a completed interview (`409` if not completed) |
 
 `GET /interview/` is defined with a trailing slash; requesting `/interview`
-redirects to it, and some clients drop the `Authorization` header on redirect.
+redirects to it. The front's `/api` rewrite maps `/api/interview` straight to
+`/interview/`.
 
 ### Example
 
+The session lives in cookies, so keep them in a cookie jar (`-c` saves, `-b`
+sends). Use `localhost`: curl only sends `Secure` cookies over plain http to
+`localhost`.
+
 ```bash
-curl -X POST http://127.0.0.1:8000/auth/register \
+curl -X POST http://localhost:8000/auth/register \
   -H "Content-Type: application/json" \
   -d '{"email": "me@example.com", "password": "secret123"}'
 
-TOKEN=$(curl -s -X POST http://127.0.0.1:8000/auth/login \
+curl -c cookies.txt -X POST http://localhost:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email": "me@example.com", "password": "secret123"}' | jq -r .access_token)
+  -d '{"email": "me@example.com", "password": "secret123"}'
 
-curl -X POST http://127.0.0.1:8000/interview/start \
-  -H "Authorization: Bearer $TOKEN" \
+curl -b cookies.txt -X POST http://localhost:8000/interview/start \
   -F "resume=@resume.pdf" \
   -F "job_description=Senior Python engineer with FastAPI experience"
 ```
@@ -361,7 +363,7 @@ app/
   main.py                    FastAPI app, CORS, session middleware and router wiring
   config.py                  Pydantic settings loaded from .env
   database.py                Async SQLAlchemy engine and session dependency
-  dependencies.py            Current-user dependency (access token cookie or bearer header)
+  dependencies.py            Current-user dependency (access token cookie)
   models/                    SQLAlchemy models, one file per table
   repositories/              Database queries for users, interviews and refresh tokens
   routers/
