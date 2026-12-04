@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.repositories.interview_repository import (
     create_interview,
+    delete_interview,
     get_latest_attempt,
     get_user_interview_summaries,
     save_answer,
@@ -206,8 +207,30 @@ async def get_interview(
         questions=questions,
     )
 
+@router.delete(
+    "/{interview_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_interview(
+    interview_id: UUID,
+    current_user: UserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    deleted = await delete_interview(
+        db=db,
+        interview_id=interview_id,
+        user_id=current_user.user_id,
+    )
+
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Interview not found.",
+        )
+
+
 @router.post(
-    "/{interview_id}/submit", 
+    "/{interview_id}/submit",
     response_model=InterviewResultResponse
 )
 async def submit_interview(
