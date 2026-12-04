@@ -13,7 +13,7 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=settings.session_secret_key,
     same_site="lax",
-    https_only=False,  # Local development only
+    https_only=settings.cookie_secure,
 )
 app.add_middleware(
     CORSMiddleware,

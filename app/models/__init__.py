@@ -11,6 +11,7 @@ from app.models.answer_evaluation import AnswerEvaluationModel
 from app.models.interview_attempt_evaluation import (
     InterviewAttemptEvaluationModel,
 )
+from app.models.refresh_token import RefreshTokenModel
 
 __all__ = [
     "Base",
@@ -23,4 +24,5 @@ __all__ = [
     "AnswerModel",
     "AnswerEvaluationModel",
     "InterviewAttemptEvaluationModel",
+    "RefreshTokenModel",
 ]

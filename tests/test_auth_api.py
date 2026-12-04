@@ -107,7 +107,7 @@ async def test_me_requires_authentication(anonymous_client):
 
     response = await anonymous_client.get("/auth/me")
 
-    assert response.status_code in {401, 403}
+    assert response.status_code == 401
 
 
 async def test_me_with_valid_token(anonymous_client):

@@ -127,7 +127,9 @@ sudo -u postgres psql -c "CREATE DATABASE interview_db OWNER <db_user>;"
 | `GOOGLE_REDIRECT_URI` | no | `http://localhost:8000/auth/google/callback` |
 | `FRONTEND_URL` | no | `http://localhost:3000` |
 | `JWT_ALGORITHM` | no | `HS256` |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | no | `30` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | no | `15` |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | no | `7` |
+| `COOKIE_SECURE` | no | `true` (marks session cookies `Secure`; browsers allow this on `http://localhost`) |
 | `APP_NAME` | no | `AI Interview Service` |
 | `APP_VERSION` | no | `1.0.0` |
 | `DEBUG` | no | `true` |
@@ -153,13 +155,42 @@ redirect URI. The flow is:
    by Google id (`users.google_sub`) or creates one without a password, stores
    a one-time code in Redis for 60 seconds, and redirects to
    `FRONTEND_URL/auth/google/callback?code=...`.
-3. The front posts the code to `POST /auth/google/exchange` and gets the usual
-   access token. Each code works once.
+3. The front posts the code to `POST /auth/google/exchange`, which starts a
+   session exactly like login (cookies plus the token in the body). Each code
+   works once, and the account must still be active.
 
 A Google account whose email is not verified is rejected. If a password account
 already uses that email, sign-in is refused (`?error=account_exists`) rather
 than linking the two. Users created through Google cannot log in with a
 password. Failures redirect to `FRONTEND_URL/login?error=<reason>`.
+
+### Sessions
+
+Login and the Google exchange start a session made of two httpOnly,
+`SameSite=Lax` cookies (`Secure` unless `COOKIE_SECURE=false`):
+
+| Cookie | Lifetime | Holds |
+| --- | --- | --- |
+| `access_token` | `ACCESS_TOKEN_EXPIRE_MINUTES` | The JWT access token (`type: access`) |
+| `refresh_token` | `REFRESH_TOKEN_EXPIRE_DAYS` | A random refresh token; only its SHA-256 hash is stored, in `refresh_tokens` |
+
+The browser reaches the API through the front, which proxies `/api/*` here, so
+the cookies belong to the front's domain.
+
+- **Authentication:** protected endpoints read the `access_token` cookie, or an
+  `Authorization: Bearer` header if there is no cookie (API clients, `/docs`).
+- **Refresh:** `POST /auth/refresh` swaps the refresh token for new cookies and
+  revokes the old token (rotation). On failure it returns `401` with a `code`:
+  - `session_invalid`: no token, unknown, expired, or the user is disabled. Cookies are cleared.
+  - `refresh_superseded`: the token was rotated less than
+    `refresh_reuse_grace_seconds` (10 s) ago, typically by another tab. The
+    browser already holds the new cookies, so retry the original request.
+  - `refresh_reused`: an older revoked token was used again, which suggests it
+    was stolen. Every session of that user is revoked and cookies are cleared.
+- **Logout:** `POST /auth/logout` revokes the refresh token and clears the cookies.
+
+Login and the Google exchange still return `access_token` in the body, for API
+clients and for front versions that use the `Authorization` header.
 
 ### Hosted PostgreSQL (Neon)
 
@@ -257,9 +288,10 @@ request after a quiet period can take up to a minute.
 
 ## API
 
-Every endpoint except the health check, register, login and the Google
-sign-in endpoints needs an
-`Authorization: Bearer <access_token>` header. Users can only see their own
+Every endpoint except the health check, register, login, refresh, logout and
+the Google sign-in endpoints needs the `access_token` cookie or an
+`Authorization: Bearer <access_token>` header (see [Sessions](#sessions)).
+Without either, the response is `401`. Users can only see their own
 interviews. Emails are case-insensitive. A user whose `status` is `disabled`
 gets `403` on login and on every authenticated request.
 
@@ -267,11 +299,13 @@ gets `403` on login and on every authenticated request.
 | --- | --- | --- |
 | `GET` | `/` | Health check |
 | `POST` | `/auth/register` | Create a user (`email`, `password` of 8+ characters) |
-| `POST` | `/auth/login` | Exchange email and password for an access token |
+| `POST` | `/auth/login` | Exchange email and password for a session (cookies + access token) |
+| `POST` | `/auth/refresh` | Rotate the refresh token cookie and issue new session cookies (`204`) |
+| `POST` | `/auth/logout` | Revoke the refresh token and clear the session cookies (`204`) |
 | `GET` | `/auth/me` | The current user |
 | `GET` | `/auth/google/login` | Redirect to Google sign-in |
 | `GET` | `/auth/google/callback` | Google redirect target; redirects to the front with a one-time code |
-| `POST` | `/auth/google/exchange` | Exchange the one-time `code` for an access token |
+| `POST` | `/auth/google/exchange` | Exchange the one-time `code` for a session (cookies + access token) |
 | `GET` | `/interview/` | List the current user's interviews, newest first |
 | `POST` | `/interview/start` | Upload a resume PDF + job description, get five questions |
 | `POST` | `/interview/{interview_id}/answers` | Submit one answer |
@@ -327,11 +361,11 @@ app/
   main.py                    FastAPI app, CORS, session middleware and router wiring
   config.py                  Pydantic settings loaded from .env
   database.py                Async SQLAlchemy engine and session dependency
-  dependencies.py            Current-user dependency (bearer token)
+  dependencies.py            Current-user dependency (access token cookie or bearer header)
   models/                    SQLAlchemy models, one file per table
-  repositories/              Database queries for users and interviews
+  repositories/              Database queries for users, interviews and refresh tokens
   routers/
-    auth.py                  Register, login, Google sign-in and current-user endpoints
+    auth.py                  Register, login, refresh, logout, Google sign-in and current-user endpoints
     interview.py             Interview endpoints
   schemas/                   Request/response models and enums
   agents/
@@ -339,7 +373,8 @@ app/
     planner_graph.py         LangGraph workflow that plans and writes the questions
   services/
     ai_service.py            Runs the planner graph; LLM call for evaluation
-    auth.py                  JWT creation and verification
+    auth.py                  JWT access token creation
+    session.py               Session cookies, refresh token rotation and reuse detection
     google_oauth.py          Authlib OAuth client for Google
     redis_client.py          Async Redis client (one-time Google login codes)
     password.py              Password hashing (bcrypt)
@@ -357,9 +392,6 @@ tests/                       Pytest suite
 ```
 
 ## Notes and limitations
-
-- The session cookie used during the Google redirect is not marked `Secure`
-  (`https_only=False` in `app/main.py`).
 
 - The service expects the model to return exactly five questions and five
   evaluations; malformed responses surface as `502`, and upstream outages as `503`.
