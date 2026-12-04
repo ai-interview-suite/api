@@ -22,3 +22,4 @@ def test_create_access_token():
 
     assert payload["sub"] == str(user_id)
     assert "exp" in payload
+    assert payload["type"] == "access"

@@ -12,7 +12,15 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+    # A refresh token reused this soon after it was rotated is treated as two
+    # tabs refreshing at once, not as theft.
+    refresh_reuse_grace_seconds: int = 10
+
+    # Session cookies. COOKIE_SECURE=false only for plain-http local setups
+    # (browsers already treat http://localhost as secure).
+    cookie_secure: bool = True
 
     database_url: str
 

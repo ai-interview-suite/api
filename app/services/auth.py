@@ -20,6 +20,8 @@ def create_access_token(
     payload = {
         "sub": str(user_id),
         "exp": expires_at,
+        # get_current_user only accepts tokens of this type.
+        "type": "access",
     }
 
     return jwt.encode(

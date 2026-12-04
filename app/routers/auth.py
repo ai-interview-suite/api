@@ -8,25 +8,34 @@ from app.schemas.auth import (
     UserLogin,
     UserResponse,
 )
-from app.services.auth import create_access_token
 from app.services.password import (
     hash_password,
     verify_password,
 )
+from app.services.session import (
+    REFRESH_COOKIE,
+    SessionError,
+    clear_session_cookies,
+    hash_token,
+    refresh_session,
+    set_session_cookies,
+    start_session,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
+from app.repositories.refresh_token_repository import revoke_refresh_token
 from app.repositories.user_repository import (
     create_user,
     get_user_by_email,
+    get_user_by_id,
 )
-import hashlib
 import secrets
 from uuid import UUID
 
 from authlib.integrations.starlette_client import OAuthError
-from fastapi import Request
-from fastapi.responses import RedirectResponse
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.services.google_oauth import oauth
 from app.services.redis_client import redis_client
@@ -110,6 +119,7 @@ async def register(
 )
 async def login(
     request: UserLogin,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     email = str(request.email).strip().lower()
@@ -138,12 +148,13 @@ async def login(
             detail="Account is disabled.",
         )
 
-    access_token = create_access_token(
-        user.user_id
-    )
+    tokens = await start_session(db, user.user_id)
+    set_session_cookies(response, tokens)
 
+    # The token is also returned in the body for API clients and for the
+    # front until it switches to cookies.
     return TokenResponse(
-        access_token=access_token,
+        access_token=tokens.access_token,
     )
 
 @router.get("/google/login")
@@ -213,7 +224,7 @@ async def google_callback(
             )
 
         code = secrets.token_urlsafe(32)
-        code_hash = hashlib.sha256(code.encode()).hexdigest()
+        code_hash = hash_token(code)
 
         await redis_client.set(
             f"google-login:{code_hash}",
@@ -233,8 +244,12 @@ async def google_callback(
         )
 
 @router.post("/google/exchange", response_model=TokenResponse)
-async def google_exchange(request: GoogleCodeExchange):
-    code_hash = hashlib.sha256(request.code.encode()).hexdigest()
+async def google_exchange(
+    request: GoogleCodeExchange,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    code_hash = hash_token(request.code)
 
     user_id = await redis_client.getdel(
         f"google-login:{code_hash}"
@@ -247,11 +262,78 @@ async def google_exchange(request: GoogleCodeExchange):
         )
 
     try:
-        access_token = create_access_token(UUID(user_id))
+        user_uuid = UUID(user_id)
     except (ValueError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid login code.",
         )
 
-    return TokenResponse(access_token=access_token)
+    # The account may have been disabled since the code was issued.
+    user = await get_user_by_id(db, user_uuid)
+
+    if user is None or user.status != UserStatus.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is disabled.",
+        )
+
+    tokens = await start_session(db, user.user_id)
+    set_session_cookies(response, tokens)
+
+    return TokenResponse(access_token=tokens.access_token)
+
+
+@router.post(
+    "/refresh",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: {"description": "Session expired or refresh token reused"}},
+)
+async def refresh(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Swap the `refresh_token` cookie for new session cookies.
+
+    On failure the body is `{"detail": ..., "code": ...}` where `code` is
+    `session_invalid`, `refresh_reused` or `refresh_superseded`. For
+    `refresh_superseded` the cookies are kept: another request already
+    refreshed the session, so the caller should simply retry.
+    """
+    try:
+        tokens = await refresh_session(
+            db,
+            request.cookies.get(REFRESH_COOKIE),
+        )
+    except SessionError as error:
+        failure = JSONResponse(
+            {"detail": error.detail, "code": error.code},
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+        if error.clear_cookies:
+            clear_session_cookies(failure)
+
+        return failure
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    set_session_cookies(response, tokens)
+
+    return response
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    refresh_token = request.cookies.get(REFRESH_COOKIE)
+
+    if refresh_token:
+        await revoke_refresh_token(db, hash_token(refresh_token))
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    clear_session_cookies(response)
+
+    return response
