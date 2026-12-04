@@ -91,6 +91,7 @@ def build_result_report(
 
     return InterviewResultResponse(
         interview_id=attempt.interview_id,
+        attempt_number=attempt.attempt_number,
         overall_score=attempt.evaluation.overall_score,
         recommendation=attempt.evaluation.recommendation,
         conclusion=attempt.evaluation.conclusion,

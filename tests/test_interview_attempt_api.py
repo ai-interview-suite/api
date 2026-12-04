@@ -10,11 +10,12 @@ from app.models.interview_attempt import (
 from app.models.question import QuestionModel
 from app.models.user import UserModel
 from app.schemas.interview import InterviewQuestionsResponse
-from app.services import interview_attempt_service
+from app.services import interview_attempt_service, interview_completion
 from app.services.exceptions import AIServiceUnavailableError
 from tests.test_interview_api import (
     create_test_interview,
     get_saved_answers,
+    make_evaluations,
     make_five_questions,
 )
 
@@ -300,3 +301,150 @@ async def test_retake_rejects_unknown_question_source(
     )
 
     assert response.status_code == 422
+
+
+async def answer_and_submit(client, interview_id: UUID, monkeypatch) -> None:
+    """Answer all five questions of the latest attempt and submit it,
+    with a fake evaluation that scores 75."""
+
+    for question_id in range(1, 6):
+        await client.post(
+            f"/interview/{interview_id}/answers",
+            json={"question_id": question_id, "answer": f"Answer {question_id}."},
+        )
+
+    async def fake_evaluate(resume_text, job_description, questions, answers):
+        return make_evaluations([question.id for question in questions])
+
+    monkeypatch.setattr(interview_completion, "evaluate_interview", fake_evaluate)
+
+    response = await client.post(f"/interview/{interview_id}/submit")
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_list_attempts_newest_first(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    await answer_and_submit(client, interview.interview_id, monkeypatch)
+
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+    await client.post(
+        f"/interview/{interview.interview_id}/answers",
+        json={"question_id": 1, "answer": "Second try."},
+    )
+
+    response = await client.get(f"/interview/{interview.interview_id}/attempt")
+
+    assert response.status_code == 200
+
+    second, first = response.json()
+
+    assert second["attempt_number"] == 2
+    assert second["status"] == "in_progress"
+    assert second["answered_questions"] == 1
+    assert second["total_questions"] == 5
+    assert second["overall_score"] is None
+    assert second["completed_at"] is None
+
+    assert first["attempt_number"] == 1
+    assert first["status"] == "completed"
+    assert first["answered_questions"] == 5
+    assert first["overall_score"] == 75
+    assert first["recommendation"] == "good"
+    assert first["completed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_list_attempts_of_another_user_is_not_found(
+    client,
+    test_session,
+):
+    other_user = UserModel(
+        email="attempts-other@example.com",
+        password_hash="$2b$12$test-placeholder",
+    )
+    test_session.add(other_user)
+    await test_session.commit()
+
+    interview = await create_test_interview(test_session, other_user.user_id)
+
+    response = await client.get(f"/interview/{interview.interview_id}/attempt")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_result_of_an_earlier_attempt(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    await answer_and_submit(client, interview.interview_id, monkeypatch)
+
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    response = await client.get(
+        f"/interview/{interview.interview_id}/attempt/1/result"
+    )
+
+    assert response.status_code == 200
+
+    report = response.json()
+
+    assert report["attempt_number"] == 1
+    assert report["overall_score"] == 75
+    assert len(report["question_results"]) == 5
+
+    # Attempt 2 is not finished, and attempt 3 does not exist.
+    unfinished = await client.get(
+        f"/interview/{interview.interview_id}/attempt/2/result"
+    )
+    missing = await client.get(
+        f"/interview/{interview.interview_id}/attempt/3/result"
+    )
+
+    assert unfinished.status_code == 409
+    assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_list_shows_attempt_number_and_best_score(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+
+    before = (await client.get("/interview/")).json()[0]
+
+    assert before["attempt_number"] == 1
+    assert before["best_score"] is None
+
+    await answer_and_submit(client, interview.interview_id, monkeypatch)
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    after = (await client.get("/interview/")).json()[0]
+
+    # The card describes attempt 2, but keeps attempt 1's score as best.
+    assert after["attempt_number"] == 2
+    assert after["status"] == "in_progress"
+    assert after["overall_score"] is None
+    assert after["best_score"] == 75

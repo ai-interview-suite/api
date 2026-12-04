@@ -9,7 +9,7 @@ from app.models.interview_attempt import InterviewStatus
 from app.models.interview_attempt_evaluation import (
     InterviewAttemptEvaluationModel,
 )
-from app.repositories.interview_repository import get_latest_attempt
+from app.repositories.interview_attempt_repository import get_attempt
 from app.schemas.interview import (
     InterviewQuestion,
     InterviewResultResponse,
@@ -35,7 +35,7 @@ async def complete_interview(
     user_id: UUID,
 ) -> InterviewResultResponse:
 
-    attempt = await get_latest_attempt(
+    attempt = await get_attempt(
         db=db,
         interview_id=interview_id,
         user_id=user_id,
@@ -128,7 +128,7 @@ async def complete_interview(
         await db.rollback()
 
         # A concurrent submit may have saved its evaluation first.
-        saved_attempt = await get_latest_attempt(
+        saved_attempt = await get_attempt(
             db=db,
             interview_id=interview_id,
             user_id=user_id,

@@ -3,10 +3,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.interview import InterviewModel
-from app.models.interview_attempt import InterviewAttemptModel
+from app.models.interview_attempt import InterviewAttemptModel, InterviewStatus
 from app.repositories.interview_attempt_repository import create_attempt
-from app.schemas.interview import InterviewQuestion, QuestionSource
+from app.schemas.interview import (
+    InterviewQuestion,
+    InterviewResultResponse,
+    QuestionSource,
+)
 from app.services.ai_service import generate_interview_questions
+from app.services.result_service import build_result_report
 from app.services.exceptions import (
     AIResponseValidationError,
     AIServiceUnavailableError,
@@ -93,3 +98,30 @@ async def create_new_attempt(
         )
 
     return questions
+
+
+def get_attempt_result(
+    attempt: InterviewAttemptModel | None,
+) -> InterviewResultResponse:
+    """The report of a completed attempt, or the HTTP error for why
+    there is none."""
+
+    if attempt is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview not found.",
+        )
+
+    if attempt.status != InterviewStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Interview has not been completed.",
+        )
+
+    if attempt.evaluation is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Interview result is unavailable.",
+        )
+
+    return build_result_report(attempt)

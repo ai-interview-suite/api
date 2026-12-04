@@ -30,6 +30,9 @@ LLM steps (see [Question planner](#question-planner)).
 2. **Answer** — answers are submitted one at a time against the interview id.
 3. **Submit** — once every question is answered, each answer is scored on four
    axes and the results are aggregated into an overall score and recommendation.
+4. **Retake** — an interview can be taken again as a new attempt, with the same
+   questions or with new ones generated from the saved resume and job
+   description. Earlier attempts and their reports are kept.
 
 ### Question planner
 
@@ -76,10 +79,14 @@ users 1─* interviews 1─* interview_attempts 1─* questions 1─1 answers 1�
 ```
 
 An interview holds the resume and job description; each attempt holds its own
-questions, answers and evaluation. Every interview currently has one attempt,
-and the API works on the latest one. The API's integer `question_id` is the
-question's `position` (1-5) within its attempt. Results are rebuilt from the
-evaluation rows, so `/submit` and `/result` always return the same report.
+questions, answers and evaluation. `/start` creates the interview with attempt
+1, and each retake adds the next attempt (`attempt_number` 2, 3, ...). The
+answer, submit and result endpoints work on the latest attempt; earlier ones
+are read through `/interview/{interview_id}/attempt`. A new attempt can be
+started at any time: an unfinished one is left as it is. The API's integer
+`question_id` is the question's `position` (1-5) within its attempt. Results
+are rebuilt from the evaluation rows, so `/submit` and `/result` always return
+the same report.
 
 Primary keys are named after their table (`user_id`, `interview_id`,
 `interview_attempt_id`, ...), so a foreign key has the same name as the key it
@@ -304,12 +311,15 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/auth/google/login` | Redirect to Google sign-in |
 | `GET` | `/auth/google/callback` | Google redirect target; redirects to the front with a one-time code |
 | `POST` | `/auth/google/exchange` | Exchange the one-time `code` for a session; sets the cookies and returns the user |
-| `GET` | `/interview/` | List the current user's interviews, newest first |
+| `GET` | `/interview/` | List the current user's interviews, newest first. Each row describes the latest attempt (`attempt_number`, status, counts, score) and carries `best_score`, the highest score of any completed attempt |
 | `POST` | `/interview/start` | Upload a resume PDF + job description, get five questions |
 | `POST` | `/interview/{interview_id}/answers` | Submit one answer |
 | `GET` | `/interview/{interview_id}` | The questions with any saved answers, progress and a completion flag (used to continue an interview) |
 | `POST` | `/interview/{interview_id}/submit` | Evaluate all answers and return the result |
-| `GET` | `/interview/{interview_id}/result` | The stored result of a completed interview (`409` if not completed) |
+| `GET` | `/interview/{interview_id}/result` | The stored result of the latest attempt (`409` if not completed) |
+| `POST` | `/interview/{interview_id}/attempt` | Retake: start the next attempt with `{"question_source": "same"}` (the last attempt's questions) or `"new"` (newly generated); returns its questions (`201`) |
+| `GET` | `/interview/{interview_id}/attempt` | The interview's attempts, newest first, with status, counts, score and dates |
+| `GET` | `/interview/{interview_id}/attempt/{attempt_number}/result` | The stored result of one attempt (`404` if there is no such attempt, `409` if not completed) |
 | `DELETE` | `/interview/{interview_id}` | Delete the interview with its questions, answers and result (`204`; `404` if it is not yours) |
 
 `GET /interview/` is defined with a trailing slash; requesting `/interview`
@@ -366,10 +376,11 @@ app/
   database.py                Async SQLAlchemy engine and session dependency
   dependencies.py            Current-user dependency (access token cookie)
   models/                    SQLAlchemy models, one file per table
-  repositories/              Database queries for users, interviews and refresh tokens
+  repositories/              Database queries for users, interviews, attempts and refresh tokens
   routers/
     auth.py                  Register, login, refresh, logout, Google sign-in and current-user endpoints
     interview.py             Interview endpoints
+    interview_attempt.py     Retake, list attempts and an attempt's result
   schemas/                   Request/response models and enums
   agents/
     llm.py                   LangChain chat model (ChatOpenAI pointed at OpenRouter)
@@ -382,6 +393,7 @@ app/
     redis_client.py          Async Redis client (one-time Google login codes)
     password.py              Password hashing (bcrypt)
     resume_parser.py         PDF text extraction
+    interview_attempt_service.py  Creates attempts (first and retakes) and checks an attempt's result
     interview_completion.py  Evaluates answers and stores the result
     evaluation_validation.py Checks evaluations match the interview questions
     scoring.py               Weighted answer and overall scoring
