@@ -310,6 +310,7 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/interview/{interview_id}` | The questions with any saved answers, progress and a completion flag (used to continue an interview) |
 | `POST` | `/interview/{interview_id}/submit` | Evaluate all answers and return the result |
 | `GET` | `/interview/{interview_id}/result` | The stored result of a completed interview (`409` if not completed) |
+| `DELETE` | `/interview/{interview_id}` | Delete the interview with its questions, answers and result (`204`; `404` if it is not yours) |
 
 `GET /interview/` is defined with a trailing slash; requesting `/interview`
 redirects to it. The front's `/api` rewrite maps `/api/interview` straight to

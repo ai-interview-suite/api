@@ -558,6 +558,62 @@ async def test_get_interview_of_another_user_is_not_found(
 
 
 @pytest.mark.asyncio
+async def test_delete_interview_removes_it_and_its_rows(
+    client,
+    test_session,
+    test_user_id,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+
+    await client.post(
+        f"/interview/{interview.interview_id}/answers",
+        json={"question_id": 1, "answer": "FastAPI uses Depends."},
+    )
+
+    response = await client.delete(f"/interview/{interview.interview_id}")
+
+    assert response.status_code == 204
+    assert (await client.get("/interview/")).json() == []
+    assert (
+        await client.get(f"/interview/{interview.interview_id}")
+    ).status_code == 404
+
+    # The database cascade removed everything that belonged to it.
+    for model in (InterviewAttemptModel, QuestionModel, AnswerModel):
+        rows = (await test_session.execute(select(model))).scalars().all()
+        assert rows == []
+
+    again = await client.delete(f"/interview/{interview.interview_id}")
+
+    assert again.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_interview_of_another_user_is_not_found(
+    client,
+    test_session,
+):
+    other_user = UserModel(
+        email="owner@example.com",
+        password_hash="$2b$12$test-placeholder",
+    )
+    test_session.add(other_user)
+    await test_session.commit()
+
+    interview = await create_test_interview(test_session, other_user.user_id)
+
+    response = await client.delete(f"/interview/{interview.interview_id}")
+
+    assert response.status_code == 404
+
+    remaining = (
+        await test_session.execute(select(InterviewModel))
+    ).scalars().all()
+
+    assert len(remaining) == 1
+
+
+@pytest.mark.asyncio
 async def test_list_interviews_returns_only_current_user_interviews(
     client,
     test_session,

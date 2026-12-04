@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import Row, func, select
+from sqlalchemy import Row, delete, func, select
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, selectinload
@@ -52,6 +52,26 @@ async def create_interview(
     await db.commit()
 
     return interview
+
+
+async def delete_interview(
+    db: AsyncSession,
+    interview_id: UUID,
+    user_id: UUID,
+) -> bool:
+    """Delete the user's interview. Its attempts, questions, answers and
+    evaluations go with it through ON DELETE CASCADE. Returns False if
+    the user has no such interview."""
+
+    result = await db.execute(
+        delete(InterviewModel).where(
+            InterviewModel.interview_id == interview_id,
+            InterviewModel.user_id == user_id,
+        )
+    )
+    await db.commit()
+
+    return result.rowcount > 0
 
 
 async def get_latest_attempt(
