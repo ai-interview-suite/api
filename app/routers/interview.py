@@ -16,6 +16,8 @@ from app.models.user import UserModel
 from app.models.interview_attempt import InterviewStatus
 from app.schemas.interview import (
     InterviewAnswerRequest,
+    InterviewDetail,
+    InterviewSessionQuestion,
     InterviewStartResponse,
     InterviewResultResponse,
     InterviewSummary,
@@ -155,8 +157,11 @@ async def submit_answer(
         "question_id": request.question_id
     }
 
-@router.get("/{interview_id}")
-async def get_interview_status(
+@router.get(
+    "/{interview_id}",
+    response_model=InterviewDetail,
+)
+async def get_interview(
     interview_id: UUID,
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -173,18 +178,33 @@ async def get_interview_status(
             detail="Interview not found.",
         )
 
-    total_questions = len(attempt.questions)
-    answered_questions = sum(
-        question.answer is not None
+    questions = [
+        InterviewSessionQuestion(
+            id=question.position,
+            question=question.question,
+            category=question.category,
+            difficulty=question.difficulty,
+            expected_topics=question.expected_topics,
+            answer=(
+                question.answer.answer
+                if question.answer is not None
+                else None
+            ),
+        )
+        # Already ordered by position (see the relationship).
         for question in attempt.questions
-    )
+    ]
 
-    return {
-        "interview_id": interview_id,
-        "total_questions": total_questions,
-        "answered_questions": answered_questions,
-        "completed": attempt.status == InterviewStatus.COMPLETED
-    }
+    return InterviewDetail(
+        interview_id=interview_id,
+        total_questions=len(questions),
+        answered_questions=sum(
+            question.answer is not None
+            for question in questions
+        ),
+        completed=attempt.status == InterviewStatus.COMPLETED,
+        questions=questions,
+    )
 
 @router.post(
     "/{interview_id}/submit", 

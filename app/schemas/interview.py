@@ -38,6 +38,18 @@ class InterviewStartResponse(BaseModel):
     interview_id: UUID
     questions: list[InterviewQuestion]
 
+class InterviewSessionQuestion(InterviewQuestion):
+    # The saved answer, so an interview can be continued anywhere.
+    answer: str | None
+
+
+class InterviewDetail(BaseModel):
+    interview_id: UUID
+    total_questions: int
+    answered_questions: int
+    completed: bool
+    questions: list[InterviewSessionQuestion]
+
 class InterviewSummary(BaseModel):
     interview_id: UUID
     job_description: str

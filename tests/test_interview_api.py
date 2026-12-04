@@ -471,14 +471,13 @@ async def test_submit_interview_saves_evaluations_and_result(
     assert again.status_code == 200
     assert again.json() == report
 
-    status_response = await client.get(f"/interview/{interview.interview_id}")
+    status_response = (
+        await client.get(f"/interview/{interview.interview_id}")
+    ).json()
 
-    assert status_response.json() == {
-        "interview_id": str(interview.interview_id),
-        "total_questions": 5,
-        "answered_questions": 5,
-        "completed": True,
-    }
+    assert status_response["total_questions"] == 5
+    assert status_response["answered_questions"] == 5
+    assert status_response["completed"] is True
 
     late_answer = await client.post(
         f"/interview/{interview.interview_id}/answers",
@@ -505,6 +504,57 @@ async def test_result_of_unfinished_interview_is_conflict(
     response = await client.get(f"/interview/{interview.interview_id}/result")
 
     assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_get_interview_returns_questions_and_saved_answers(
+    client,
+    test_session,
+    test_user_id,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+
+    await client.post(
+        f"/interview/{interview.interview_id}/answers",
+        json={"question_id": 2, "answer": "With async and await."},
+    )
+
+    response = await client.get(f"/interview/{interview.interview_id}")
+
+    assert response.status_code == 200
+
+    body = response.json()
+    questions = make_five_questions().questions
+
+    assert body["interview_id"] == str(interview.interview_id)
+    assert body["total_questions"] == 5
+    assert body["answered_questions"] == 1
+    assert body["completed"] is False
+    assert [item["id"] for item in body["questions"]] == [1, 2, 3, 4, 5]
+    assert body["questions"][0] == {
+        **questions[0].model_dump(mode="json"),
+        "answer": None,
+    }
+    assert body["questions"][1]["answer"] == "With async and await."
+
+
+@pytest.mark.asyncio
+async def test_get_interview_of_another_user_is_not_found(
+    client,
+    test_session,
+):
+    other_user = UserModel(
+        email="someone-else@example.com",
+        password_hash="$2b$12$test-placeholder",
+    )
+    test_session.add(other_user)
+    await test_session.commit()
+
+    interview = await create_test_interview(test_session, other_user.user_id)
+
+    response = await client.get(f"/interview/{interview.interview_id}")
+
+    assert response.status_code == 404
 
 
 @pytest.mark.asyncio
