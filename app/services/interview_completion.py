@@ -33,16 +33,23 @@ async def complete_interview(
     db: AsyncSession,
     interview_id: UUID,
     user_id: UUID,
+    attempt_number: int | None = None,
 ) -> InterviewResultResponse:
+    """Evaluate and save attempt_number, or the latest attempt when
+    None."""
 
     attempt = await get_attempt(
         db=db,
         interview_id=interview_id,
         user_id=user_id,
+        attempt_number=attempt_number,
     )
 
     if attempt is None:
         raise LookupError("Interview not found.")
+
+    # Read now: after a rollback the attempt's attributes are expired.
+    attempt_number = attempt.attempt_number
 
     # Return the saved result instead of calling AI again.
     if attempt.status == InterviewStatus.COMPLETED:
@@ -132,6 +139,7 @@ async def complete_interview(
             db=db,
             interview_id=interview_id,
             user_id=user_id,
+            attempt_number=attempt_number,
         )
 
         if (

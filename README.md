@@ -82,9 +82,11 @@ An interview holds the resume and job description; each attempt holds its own
 questions, answers and evaluation. `/start` creates the interview with attempt
 1, and each retake adds the next attempt (`attempt_number` 2, 3, ...). The
 answer, submit and result endpoints work on the latest attempt; earlier ones
-are read through `/interview/{interview_id}/attempt`. A new attempt can be
-started at any time: an unfinished one is left as it is. The API's integer
-`question_id` is the question's `position` (1-5) within its attempt. Results
+are reached through `/interview/{interview_id}/attempt/{attempt_number}`. A new
+attempt can be started at any time: an unfinished one is left as it is, and
+can still be continued and submitted later. The API's integer
+`question_id` is the question's `position` (1-5) within its attempt. Each question in a
+result carries its text and the user's answer. Results
 are rebuilt from the evaluation rows, so `/submit` and `/result` always return
 the same report.
 
@@ -319,6 +321,9 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/interview/{interview_id}/result` | The stored result of the latest attempt (`409` if not completed) |
 | `POST` | `/interview/{interview_id}/attempt` | Retake: start the next attempt with `{"question_source": "same"}` (the last attempt's questions) or `"new"` (newly generated); returns its questions (`201`) |
 | `GET` | `/interview/{interview_id}/attempt` | The interview's attempts, newest first, with status, counts, score and dates |
+| `GET` | `/interview/{interview_id}/attempt/{attempt_number}` | One attempt's questions with its saved answers, in the same shape as `GET /interview/{interview_id}`; works for any attempt, finished or not (`404` if there is no such attempt) |
+| `POST` | `/interview/{interview_id}/attempt/{attempt_number}/answers` | Submit one answer to that attempt, which need not be the latest (`404` if there is no such attempt, `400` if it is completed) |
+| `POST` | `/interview/{interview_id}/attempt/{attempt_number}/submit` | Evaluate that attempt and return its result, like `/submit` does for the latest |
 | `GET` | `/interview/{interview_id}/attempt/{attempt_number}/result` | The stored result of one attempt (`404` if there is no such attempt, `409` if not completed) |
 | `DELETE` | `/interview/{interview_id}/attempt/{attempt_number}` | Delete one attempt with its questions, answers and result (`204`; `404` if there is no such attempt; `409` if it is the interview's only attempt, so delete the interview instead). Deleting the latest attempt makes the one before it current |
 | `DELETE` | `/interview/{interview_id}` | Delete the interview with its questions, answers and result (`204`; `404` if it is not yours) |
@@ -394,7 +399,9 @@ app/
     redis_client.py          Async Redis client (one-time Google login codes)
     password.py              Password hashing (bcrypt)
     resume_parser.py         PDF text extraction
-    interview_attempt_service.py  Creates attempts (first and retakes) and checks an attempt's result
+    interview_attempt_service.py  Shared logic of the interview and attempt routes: creates
+                             attempts (first and retakes), loads, answers and evaluates
+                             the latest or a given attempt, and checks its result
     interview_completion.py  Evaluates answers and stores the result
     evaluation_validation.py Checks evaluations match the interview questions
     scoring.py               Weighted answer and overall scoring

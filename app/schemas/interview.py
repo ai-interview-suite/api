@@ -179,6 +179,12 @@ class InterviewQuestionResult(BaseModel):
     )
 
 
+class InterviewQuestionReport(InterviewQuestionResult):
+    # Shown next to the evaluation on the results page.
+    question: str
+    answer: str
+
+
 class InterviewResultResponse(BaseModel):
     interview_id: UUID
     attempt_number: int = Field(ge=1)
@@ -198,4 +204,4 @@ class InterviewResultResponse(BaseModel):
         ge=1,
     )
 
-    question_results: list[InterviewQuestionResult]
+    question_results: list[InterviewQuestionReport]

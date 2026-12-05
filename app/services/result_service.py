@@ -1,6 +1,6 @@
 from app.models.interview_attempt import InterviewAttemptModel
 from app.schemas.interview import (
-    InterviewQuestionResult,
+    InterviewQuestionReport,
     InterviewRecommendation,
     InterviewResultResponse,
 )
@@ -75,8 +75,10 @@ def build_result_report(
         evaluation = question.answer.evaluation
 
         question_results.append(
-            InterviewQuestionResult(
+            InterviewQuestionReport(
                 question_id=question.position,
+                question=question.question,
+                answer=question.answer.answer,
                 score=evaluation.score,
                 technical_accuracy=evaluation.technical_accuracy,
                 relevance=evaluation.relevance,

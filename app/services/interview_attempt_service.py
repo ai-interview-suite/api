@@ -1,16 +1,26 @@
+from uuid import UUID
+
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.interview import InterviewModel
 from app.models.interview_attempt import InterviewAttemptModel, InterviewStatus
-from app.repositories.interview_attempt_repository import create_attempt
+from app.repositories.interview_attempt_repository import (
+    create_attempt,
+    get_attempt,
+)
+from app.repositories.interview_repository import save_answer
 from app.schemas.interview import (
+    InterviewAnswerRequest,
+    InterviewDetail,
     InterviewQuestion,
     InterviewResultResponse,
+    InterviewSessionQuestion,
     QuestionSource,
 )
 from app.services.ai_service import generate_interview_questions
+from app.services.interview_completion import complete_interview
 from app.services.result_service import build_result_report
 from app.services.exceptions import (
     AIResponseValidationError,
@@ -98,6 +108,141 @@ async def create_new_attempt(
         )
 
     return questions
+
+
+async def load_attempt_detail(
+    db: AsyncSession,
+    interview_id: UUID,
+    user_id: UUID,
+    attempt_number: int | None = None,
+) -> InterviewDetail:
+    """The questions of attempt_number, or of the latest attempt when
+    None, with any saved answers, so it can be continued anywhere."""
+
+    attempt = await get_attempt(
+        db=db,
+        interview_id=interview_id,
+        user_id=user_id,
+        attempt_number=attempt_number,
+    )
+
+    if attempt is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview not found.",
+        )
+
+    questions = [
+        InterviewSessionQuestion(
+            id=question.position,
+            question=question.question,
+            category=question.category,
+            difficulty=question.difficulty,
+            expected_topics=question.expected_topics,
+            answer=(
+                question.answer.answer
+                if question.answer is not None
+                else None
+            ),
+        )
+        # Already ordered by position (see the relationship).
+        for question in attempt.questions
+    ]
+
+    return InterviewDetail(
+        interview_id=interview_id,
+        total_questions=len(questions),
+        answered_questions=sum(
+            question.answer is not None
+            for question in questions
+        ),
+        completed=attempt.status == InterviewStatus.COMPLETED,
+        questions=questions,
+    )
+
+
+async def save_attempt_answer(
+    db: AsyncSession,
+    interview_id: UUID,
+    user_id: UUID,
+    request: InterviewAnswerRequest,
+    attempt_number: int | None = None,
+) -> dict:
+    """Save one answer on attempt_number, or on the latest attempt
+    when None. Returns the body both answer routes send back."""
+
+    attempt = await get_attempt(
+        db=db,
+        interview_id=interview_id,
+        user_id=user_id,
+        attempt_number=attempt_number,
+    )
+
+    if attempt is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview not found.",
+        )
+
+    try:
+        await save_answer(
+            db=db,
+            attempt=attempt,
+            question_id=request.question_id,
+            answer=request.answer,
+        )
+    except ValueError as exc:
+        # Completed attempt, or a question_id not in it.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+
+    return {
+        "message": "Answer saved successfully.",
+        "interview_id": interview_id,
+        "question_id": request.question_id,
+    }
+
+
+async def evaluate_attempt(
+    db: AsyncSession,
+    interview_id: UUID,
+    user_id: UUID,
+    attempt_number: int | None = None,
+) -> InterviewResultResponse:
+    """Evaluate attempt_number, or the latest attempt when None, and
+    return its result. complete_interview's errors become the HTTP
+    errors both submit routes return."""
+
+    try:
+        return await complete_interview(
+            db=db,
+            interview_id=interview_id,
+            user_id=user_id,
+            attempt_number=attempt_number,
+        )
+    except LookupError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview not found.",
+        )
+    except ValueError as exc:
+        # Some questions are still unanswered.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    except AIServiceUnavailableError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service is temporarily unavailable.",
+        )
+    except AIResponseValidationError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="AI returned an invalid response.",
+        )
 
 
 def get_attempt_result(

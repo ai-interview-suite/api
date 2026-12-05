@@ -409,6 +409,11 @@ async def test_result_of_an_earlier_attempt(
     assert report["overall_score"] == 75
     assert len(report["question_results"]) == 5
 
+    # The report carries the question and the user's own answer.
+    first = report["question_results"][0]
+    assert first["question"] == make_five_questions().questions[0].question
+    assert first["answer"] == "Answer 1."
+
     # Attempt 2 is not finished, and attempt 3 does not exist.
     unfinished = await client.get(
         f"/interview/{interview.interview_id}/attempt/2/result"
@@ -572,3 +577,137 @@ async def test_delete_missing_or_foreign_attempt_is_not_found(
     assert await get_attempts(test_session, foreign.interview_id) == [
         (1, "in_progress"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_detail_of_an_unfinished_earlier_attempt(
+    client,
+    test_session,
+    test_user_id,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    await client.post(
+        f"/interview/{interview.interview_id}/answers",
+        json={"question_id": 1, "answer": "FastAPI uses Depends."},
+    )
+    await client.post(
+        f"/interview/{interview.interview_id}/attempt",
+        json={"question_source": "same"},
+    )
+
+    response = await client.get(
+        f"/interview/{interview.interview_id}/attempt/1"
+    )
+
+    assert response.status_code == 200
+
+    detail = response.json()
+
+    # Attempt 1 keeps its answer even though attempt 2 is now current.
+    assert detail["completed"] is False
+    assert detail["total_questions"] == 5
+    assert detail["answered_questions"] == 1
+    assert [item["answer"] for item in detail["questions"]] == [
+        "FastAPI uses Depends.",
+        None,
+        None,
+        None,
+        None,
+    ]
+
+    latest = (
+        await client.get(f"/interview/{interview.interview_id}/attempt/2")
+    ).json()
+
+    assert latest["answered_questions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_detail_of_missing_or_foreign_attempt_is_not_found(
+    client,
+    test_session,
+    test_user_id,
+):
+    other_user = UserModel(
+        email="detail-attempt-other@example.com",
+        password_hash="$2b$12$test-placeholder",
+    )
+    test_session.add(other_user)
+    await test_session.commit()
+
+    own = await create_test_interview(test_session, test_user_id)
+    foreign = await create_test_interview(test_session, other_user.user_id)
+
+    missing = await client.get(f"/interview/{own.interview_id}/attempt/5")
+    not_yours = await client.get(
+        f"/interview/{foreign.interview_id}/attempt/1"
+    )
+
+    assert missing.status_code == 404
+    assert not_yours.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_continue_and_submit_an_earlier_attempt(
+    client,
+    test_session,
+    test_user_id,
+    monkeypatch,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    base = f"/interview/{interview.interview_id}/attempt"
+    await client.post(base, json={"question_source": "same"})
+
+    # Attempt 2 is current; answer and submit attempt 1 instead.
+    for question_id in range(1, 6):
+        saved = await client.post(
+            f"{base}/1/answers",
+            json={"question_id": question_id, "answer": f"Old {question_id}."},
+        )
+        assert saved.status_code == 200
+
+    async def fake_evaluate(resume_text, job_description, questions, answers):
+        return make_evaluations([question.id for question in questions])
+
+    monkeypatch.setattr(interview_completion, "evaluate_interview", fake_evaluate)
+
+    response = await client.post(f"{base}/1/submit")
+
+    assert response.status_code == 200
+    assert response.json()["attempt_number"] == 1
+    assert response.json()["question_results"][0]["answer"] == "Old 1."
+
+    # Attempt 2 is untouched and still current.
+    assert await get_attempts(test_session, interview.interview_id) == [
+        (1, "completed"),
+        (2, "in_progress"),
+    ]
+
+    latest = (await client.get(f"/interview/{interview.interview_id}")).json()
+    assert latest["answered_questions"] == 0
+
+    # A completed attempt takes no more answers.
+    late = await client.post(
+        f"{base}/1/answers",
+        json={"question_id": 1, "answer": "Too late."},
+    )
+    assert late.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_answer_or_submit_missing_attempt_is_not_found(
+    client,
+    test_session,
+    test_user_id,
+):
+    interview = await create_test_interview(test_session, test_user_id)
+    base = f"/interview/{interview.interview_id}/attempt/5"
+
+    answer = await client.post(
+        f"{base}/answers",
+        json={"question_id": 1, "answer": "Hello."},
+    )
+    submit = await client.post(f"{base}/submit")
+
+    assert answer.status_code == 404
+    assert submit.status_code == 404
