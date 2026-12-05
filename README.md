@@ -11,7 +11,9 @@ PostgreSQL and scoped to the user who created them.
 Question generation and answer evaluation run through [OpenRouter](https://openrouter.ai),
 called via [LangChain](https://python.langchain.com). Question generation is a
 [LangGraph](https://langchain-ai.github.io/langgraph/) workflow of several
-LLM steps (see [Question planner](#question-planner)).
+LLM steps (see [Question planner](#question-planner)). A coaching chatbot, a
+LangGraph agent with tools, answers questions about the user's own results (see
+[Coach agent](#coach-agent)).
 
 ## Live
 
@@ -33,6 +35,9 @@ LLM steps (see [Question planner](#question-planner)).
 4. **Retake** — an interview can be taken again as a new attempt, with the same
    questions or with new ones generated from the saved resume and job
    description. Earlier attempts and their reports are kept.
+5. **Coach** — the user chats with an AI coach that looks up their interviews
+   and reports to explain scores, improve weak answers, track progress across
+   attempts and run practice drills.
 
 ### Question planner
 
@@ -56,6 +61,36 @@ The two analysis nodes run in parallel, so starting an interview takes three
 rounds of LLM calls (four calls in total). `generate_interview_questions` in
 `app/services/ai_service.py` runs the graph and maps errors as before: output
 that does not match the schema is a `502`, a failed request is a `503`.
+
+### Coach agent
+
+`app/agents/coach_graph.py` is a tool-calling agent. Instead of being given
+all the data up front, the LLM decides which tools to call, reads their
+results and calls more until it can answer:
+
+```
+  START ─> agent ──(tool calls)──> tools ─┐
+             ▲  └──(final answer)──> END  │
+             └────────────────────────────┘
+```
+
+| Tool (`app/agents/tools/`) | Returns |
+| --- | --- |
+| `list_my_interviews` | The user's interviews with ids, job title, latest and best score |
+| `get_interview_report` | One attempt's full report: per-question answer, sub-scores, feedback, strengths, weaknesses, expected topics, plus job description and resume excerpts |
+| `compare_attempts` | Each attempt's score and recommendation, oldest first, and the score change |
+
+- **User scoping.** Tools take the user id and DB session from the run's
+  `config["configurable"]`, set by `app/services/coach_service.py` from the
+  session cookie, never from LLM-chosen arguments, so the coach can only read
+  the signed-in user's data.
+- **Memory.** An `InMemorySaver` checkpointer stores each conversation under
+  `"<user_id>:<thread_id>"`. A client sends back the `thread_id` it was given
+  to continue a chat; another user's `thread_id` names an empty thread. The
+  LLM sees the last 20 messages of a thread (`trim_messages`).
+- **Errors.** A failed LLM call is a `503`, an empty reply a `502`.
+- The chat model must support tool calling (OpenAI-style function calls on
+  OpenRouter); set `AI_MODEL` to one that does.
 
 ### Scoring
 
@@ -327,6 +362,8 @@ gets `403` on login and on every authenticated request.
 | `GET` | `/interview/{interview_id}/attempt/{attempt_number}/result` | The stored result of one attempt (`404` if there is no such attempt, `409` if not completed) |
 | `DELETE` | `/interview/{interview_id}/attempt/{attempt_number}` | Delete one attempt with its questions, answers and result (`204`; `404` if there is no such attempt; `409` if it is the interview's only attempt, so delete the interview instead). Deleting the latest attempt makes the one before it current |
 | `DELETE` | `/interview/{interview_id}` | Delete the interview with its questions, answers and result (`204`; `404` if it is not yours) |
+| `POST` | `/coach/chat` | Send `{"message": "...", "thread_id": "..."}` to the coach; leave `thread_id` out to start a new conversation. Returns `{"thread_id", "reply"}` (`503` if the LLM is unavailable) |
+| `GET` | `/coach/chat/{thread_id}` | The conversation's user messages and coach replies, oldest first; empty for an unknown thread |
 
 `GET /interview/` is defined with a trailing slash; requesting `/interview`
 redirects to it. The front's `/api` rewrite maps `/api/interview` straight to
@@ -387,12 +424,16 @@ app/
     auth.py                  Register, login, refresh, logout, Google sign-in and current-user endpoints
     interview.py             Interview endpoints
     interview_attempt.py     Retake, list, delete attempts and an attempt's result
+    coach.py                 Coach chat and conversation history endpoints
   schemas/                   Request/response models and enums
   agents/
     llm.py                   LangChain chat model (ChatOpenAI pointed at OpenRouter)
     planner_graph.py         LangGraph workflow that plans and writes the questions
+    coach_graph.py           LangGraph coach agent (agent ⇄ tools loop, chat memory)
+    tools/                   Coach tools, one per file; COACH_TOOLS in __init__.py
   services/
     ai_service.py            Runs the planner graph; LLM call for evaluation
+    coach_service.py         Runs the coach graph per thread; reads conversation history
     auth.py                  JWT access token creation
     session.py               Session cookies, refresh token rotation and reuse detection
     google_oauth.py          Authlib OAuth client for Google
@@ -418,3 +459,9 @@ tests/                       Pytest suite
 
 - The service expects the model to return exactly five questions and five
   evaluations; malformed responses surface as `502`, and upstream outages as `503`.
+- Coach conversations live in the API process's memory: they are lost on
+  restart and not shared between workers. `langgraph-checkpoint-postgres`'s
+  `AsyncPostgresSaver` can replace `InMemorySaver` in `coach_graph.py` to keep
+  them.
+- A coach reply takes 2–4 LLM calls (one per tool round), so it is slower than
+  a single evaluation call.

@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from app.config import settings
-from app.routers import interview, interview_attempt, auth
+from app.routers import interview, interview_attempt, auth, coach
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -26,6 +26,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(interview.router)
 app.include_router(interview_attempt.router)
+app.include_router(coach.router)
 
 @app.get("/")
 def health_check():
