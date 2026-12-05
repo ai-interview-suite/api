@@ -12,14 +12,19 @@ from app.repositories.interview_attempt_repository import (
     get_attempt_summaries,
 )
 from app.schemas.interview import (
+    InterviewAnswerRequest,
     InterviewAttemptSummary,
+    InterviewDetail,
     InterviewResultResponse,
     InterviewRetakeRequest,
     InterviewStartResponse,
 )
 from app.services.interview_attempt_service import (
     create_new_attempt,
+    evaluate_attempt,
     get_attempt_result,
+    load_attempt_detail,
+    save_attempt_answer,
 )
 
 
@@ -68,6 +73,67 @@ async def list_attempts(
         )
         for summary in summaries
     ]
+
+
+@router.get(
+    "/{attempt_number}",
+    response_model=InterviewDetail,
+)
+async def get_attempt_detail(
+    interview_id: UUID,
+    attempt_number: int,
+    current_user: UserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """One attempt's questions with its saved answers. Works for any
+    attempt, finished or not, so an older unfinished attempt can be
+    continued."""
+
+    return await load_attempt_detail(
+        db=db,
+        interview_id=interview_id,
+        user_id=current_user.user_id,
+        attempt_number=attempt_number,
+    )
+
+
+@router.post("/{attempt_number}/answers")
+async def submit_attempt_answer(
+    interview_id: UUID,
+    attempt_number: int,
+    request: InterviewAnswerRequest,
+    current_user: UserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save one answer on any unfinished attempt, not only the latest."""
+
+    return await save_attempt_answer(
+        db=db,
+        interview_id=interview_id,
+        user_id=current_user.user_id,
+        request=request,
+        attempt_number=attempt_number,
+    )
+
+
+@router.post(
+    "/{attempt_number}/submit",
+    response_model=InterviewResultResponse,
+)
+async def submit_attempt(
+    interview_id: UUID,
+    attempt_number: int,
+    current_user: UserModel = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Evaluate any unfinished attempt, not only the latest."""
+
+    return await evaluate_attempt(
+        db=db,
+        interview_id=interview_id,
+        user_id=current_user.user_id,
+        attempt_number=attempt_number,
+    )
 
 
 @router.get(

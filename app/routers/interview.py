@@ -10,25 +10,23 @@ from app.repositories.interview_repository import (
     create_interview,
     delete_interview,
     get_user_interview_summaries,
-    save_answer,
 )
 from app.dependencies import get_current_user
 from app.models.user import UserModel
-from app.models.interview_attempt import InterviewStatus
 from app.schemas.interview import (
     InterviewAnswerRequest,
     InterviewDetail,
-    InterviewSessionQuestion,
     InterviewStartResponse,
     InterviewResultResponse,
     InterviewSummary,
 )
-from app.services.exceptions import AIResponseValidationError, AIServiceUnavailableError
 from app.services.resume_parser import extract_text_from_pdf
-from app.services.interview_completion import complete_interview
 from app.services.interview_attempt_service import (
     create_new_attempt,
+    evaluate_attempt,
     get_attempt_result,
+    load_attempt_detail,
+    save_attempt_answer,
 )
 
 
@@ -121,36 +119,12 @@ async def submit_answer(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    attempt = await get_attempt(
+    return await save_attempt_answer(
         db=db,
         interview_id=interview_id,
         user_id=current_user.user_id,
+        request=request,
     )
-
-    if attempt is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Interview not found.",
-        )
-
-    try:
-        await save_answer(
-            db=db,
-            attempt=attempt,
-            question_id=request.question_id,
-            answer=request.answer,
-        )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
-
-    return {
-        "message": "Answer saved successfully.",
-        "interview_id": interview_id,
-        "question_id": request.question_id
-    }
 
 @router.get(
     "/{interview_id}",
@@ -161,44 +135,10 @@ async def get_interview(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    attempt = await get_attempt(
+    return await load_attempt_detail(
         db=db,
         interview_id=interview_id,
         user_id=current_user.user_id,
-    )
-
-    if attempt is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview not found.",
-        )
-
-    questions = [
-        InterviewSessionQuestion(
-            id=question.position,
-            question=question.question,
-            category=question.category,
-            difficulty=question.difficulty,
-            expected_topics=question.expected_topics,
-            answer=(
-                question.answer.answer
-                if question.answer is not None
-                else None
-            ),
-        )
-        # Already ordered by position (see the relationship).
-        for question in attempt.questions
-    ]
-
-    return InterviewDetail(
-        interview_id=interview_id,
-        total_questions=len(questions),
-        answered_questions=sum(
-            question.answer is not None
-            for question in questions
-        ),
-        completed=attempt.status == InterviewStatus.COMPLETED,
-        questions=questions,
     )
 
 @router.delete(
@@ -232,32 +172,11 @@ async def submit_interview(
     current_user: UserModel = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    try:
-        return await complete_interview(
-            db=db,
-            interview_id=interview_id,
-            user_id=current_user.user_id,
-        )
-    except LookupError:
-        raise HTTPException(
-            status_code=404,
-            detail="Interview not found.",
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=str(exc),
-        )
-    except AIServiceUnavailableError:
-        raise HTTPException(
-            status_code=503,
-            detail="AI service is temporarily unavailable.",
-        )
-    except AIResponseValidationError:
-        raise HTTPException(
-            status_code=502,
-            detail="AI returned an invalid response.",
-        )
+    return await evaluate_attempt(
+        db=db,
+        interview_id=interview_id,
+        user_id=current_user.user_id,
+    )
 
 @router.get(
     "/{interview_id}/result",
